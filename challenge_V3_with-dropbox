@@ -1,0 +1,319 @@
+// --- *** 1. GLOBAL CONFIGURATION *** ---
+
+// --- FOLDER DROPDOWN LIST ---
+// Edit this list to populate your Settings dropdown.
+// format: { name: "Display Name", id: "Folder ID" }
+const FOLDER_OPTIONS = [
+  { name: "Main Claims Folder", id: "1NGyzoWXR7VqyydrdHzrTbXLJ2JBOJN-J" },
+  { name: "Archive Folder (Example)", id: "1kcSCEv743Zs6uXmSCVMp3cNtPTvxhtnn" },
+  { name: "Test Folder (Example)", id: "15lX37M51B78gyg8iY1LiAji-3hwbqmXR" }
+];
+
+// --- OTHER CONSTANTS ---
+const dataSheetName = "Data";
+const claimColumnName = "CLAIM_REFERENCE_NUMBER";
+const processedColumnName = "Processed";
+
+// --- *** 2. MENU & SETTINGS UI *** ---
+
+function onOpen() {
+  SpreadsheetApp.getUi()
+    .createMenu('Claim Manager')
+    .addItem('Open Settings', 'f_showSettingsSidebar')
+    .addItem('Check Data', 'f_showDataCheckSidebar')
+    .addItem('Process Claims', 'f_processPendingClaims')
+    .addToUi();
+}
+
+function f_showSettingsSidebar() {
+  var html = HtmlService.createHtmlOutput(getSettingsHtml())
+    .setTitle('Claim Manager Settings')
+    .setWidth(350);
+  SpreadsheetApp.getUi().showSidebar(html);
+}
+
+function f_saveSettings(formObject) {
+  try {
+    var props = PropertiesService.getScriptProperties();
+    props.setProperty('TEMPLATE_SHEET_ID', formObject.templateId.trim());
+    props.setProperty('DRIVE_FOLDER_ID', formObject.folderId); // Now coming from dropdown
+    return "Settings saved successfully!";
+  } catch (e) {
+    return "Error saving settings: " + e.message;
+  }
+}
+
+function f_getSettings() {
+  var props = PropertiesService.getScriptProperties();
+  return {
+    templateId: props.getProperty('TEMPLATE_SHEET_ID') || "",
+    folderId: props.getProperty('DRIVE_FOLDER_ID') || ""
+  };
+}
+
+function getSettingsHtml() {
+  // Dynamic creation of dropdown options based on the global list
+  var optionsHtml = "";
+  FOLDER_OPTIONS.forEach(function(opt) {
+    optionsHtml += `<option value="${opt.id}">${opt.name}</option>`;
+  });
+
+  return `
+    <!DOCTYPE html>
+    <html>
+      <head>
+        <base target="_top">
+        <style>
+          body { font-family: Arial, sans-serif; margin: 15px; }
+          label { font-weight: bold; display: block; margin-top: 15px; }
+          input[type="text"], select { width: 100%; padding: 8px; margin-top: 5px; box-sizing: border-box; }
+          .hint { font-size: 11px; color: #666; margin-top: 2px; }
+          button { background-color: #4285F4; color: white; border: none; padding: 10px 20px; border-radius: 4px; margin-top: 20px; cursor: pointer; width: 100%; }
+          button:hover { background-color: #3367D6; }
+          #status { margin-top: 15px; font-size: 13px; color: green; height: 20px; }
+        </style>
+      </head>
+      <body>
+        <h3>Configuration</h3>
+        <form id="settingsForm" onsubmit="handleFormSubmit(this)">
+          
+          <label for="templateId">Template Sheet ID</label>
+          <input type="text" id="templateId" name="templateId" placeholder="Paste Template ID here...">
+          <div class="hint">The ID of the Google Sheet to copy.</div>
+
+          <label for="folderId">Target Drive Folder</label>
+          <select id="folderId" name="folderId">
+            <option value="" disabled selected>Select a folder...</option>
+            ${optionsHtml}
+          </select>
+          <div class="hint">Where should new claim folders be created?</div>
+
+          <button type="submit">Save Settings</button>
+        </form>
+        <div id="status"></div>
+
+        <script>
+          // Load existing settings
+          google.script.run.withSuccessHandler(function(settings) {
+            document.getElementById('templateId').value = settings.templateId;
+            // Set dropdown value if it exists in the list
+            if(settings.folderId) {
+               document.getElementById('folderId').value = settings.folderId;
+            }
+          }).f_getSettings();
+
+          // Save settings
+          function handleFormSubmit(formObject) {
+            event.preventDefault();
+            document.getElementById('status').innerHTML = "Saving...";
+            google.script.run.withSuccessHandler(function(msg) {
+              document.getElementById('status').innerHTML = msg;
+              setTimeout(function() { document.getElementById('status').innerHTML = ""; }, 3000);
+            }).f_saveSettings(formObject);
+          }
+        </script>
+      </body>
+    </html>
+  `;
+}
+
+
+// --- *** 3. VALIDATION FUNCTION *** ---
+
+function f_showDataCheckSidebar() {
+  var validationResults = f_runFullValidation();
+  var htmlOutput = '<html><head><style>body { font-family: Arial, sans-serif; } h2 { color: #4285F4; } h3 { color: #1e8e3e; } h4 { color: #DB4437; } h5 { color: #F4B400; } ul { margin-left: 20px; } li { margin-bottom: 5px; } hr { border: 0; border-top: 1px solid #ccc; margin: 15px 0; } input[type="button"] { background-color: #4285F4; color: white; border: none; padding: 8px 12px; border-radius: 4px; cursor: pointer; } input[type="button"]:hover { background-color: #3367D6; }</style></head><body><h2>Validation Report</h2>' + validationResults + '<br/><br/><input type="button" value="Close" onclick="google.script.host.close()" /></body></html>';
+  var html = HtmlService.createHtmlOutput(htmlOutput).setTitle('Validation Report').setWidth(350);
+  SpreadsheetApp.getUi().showSidebar(html);
+}
+
+function f_runFullValidation() {
+  var headerReport = "<h3>Stage 1: Header Check</h3>";
+  var fileReport = "<hr/><h3>Stage 2: Folder Check</h3>";
+  
+  try {
+    var props = PropertiesService.getScriptProperties();
+    var TEMPLATE_SHEET_ID = props.getProperty('TEMPLATE_SHEET_ID');
+    var DRIVE_FOLDER_ID = props.getProperty('DRIVE_FOLDER_ID');
+
+    if (!TEMPLATE_SHEET_ID || !DRIVE_FOLDER_ID) return "<h4>Configuration Error</h4><p>Please open <b>Claim Manager > Open Settings</b> and save your IDs first.</p>";
+
+    var ss = SpreadsheetApp.getActiveSpreadsheet();
+    var sheet = ss.getSheetByName(dataSheetName);
+    if (!sheet) return "<h4>Error</h4><p>Sheet named '" + dataSheetName + "' not found.</p>";
+    
+    // --- STAGE 1: HEADER ---
+    var masterColumnList;
+    try {
+      var templateSS = SpreadsheetApp.openById(TEMPLATE_SHEET_ID);
+      var templateSheet = templateSS.getSheetByName("Make A Claim Raw") || templateSS.getSheetByName("Data");
+      if (!templateSheet) throw new Error('Could not find "Make A Claim Raw" or "Data" tab in template.');
+      var templateHeaders = templateSheet.getRange(1, 1, 1, templateSheet.getLastColumn()).getValues()[0];
+      masterColumnList = templateHeaders.filter(function(col) { return col.trim() !== ""; });
+    } catch (e) {
+      return "<h4>Error fetching template headers:</h4><p>" + e.message + "</p>";
+    }
+
+    var masterListWithProcessed = masterColumnList.slice();
+    if (masterListWithProcessed.indexOf(processedColumnName) === -1) masterListWithProcessed.push(processedColumnName);
+    var masterSet = new Set(masterListWithProcessed);
+
+    var headerRowRange = sheet.getRange(1, 1, 1, sheet.getLastColumn());
+    var headerRow = headerRowRange.getValues()[0];
+    var processedColIndex = headerRow.indexOf(processedColumnName);
+    var columnWasAdded = false;
+
+    if (processedColIndex === -1) {
+      var newColNum = sheet.getLastColumn() + 1;
+      sheet.getRange(1, newColNum).setValue(processedColumnName);
+      headerRowRange = sheet.getRange(1, 1, 1, sheet.getLastColumn());
+      headerRow = headerRowRange.getValues()[0];
+      processedColIndex = newColNum - 1;
+      columnWasAdded = true;
+      headerReport += "<p><b>Notice:</b> The '" + processedColumnName + "' column was added.</p>";
+    }
+    
+    var seenInHeader = new Set();
+    var missingColumns = [], extraColumns = [], duplicateColumns = [];
+    for (const colName of headerRow) {
+      if (colName.trim() === "") continue;
+      if (seenInHeader.has(colName)) { if (duplicateColumns.indexOf(colName) === -1) duplicateColumns.push(colName); } else { seenInHeader.add(colName); }
+      if (!masterSet.has(colName)) { if (extraColumns.indexOf(colName) === -1) extraColumns.push(colName); }
+    }
+    for (const colName of masterSet) { if (!seenInHeader.has(colName)) missingColumns.push(colName); }
+
+    var hasHeaderErrors = false;
+    if (duplicateColumns.length > 0) { hasHeaderErrors = true; headerReport += "<h4>Duplicate Columns</h4><ul>" + duplicateColumns.map(c => "<li>" + c + "</li>").join("") + "</ul>"; }
+    if (missingColumns.length > 0) { hasHeaderErrors = true; headerReport += "<h4>Missing Columns</h4><ul>" + missingColumns.map(c => "<li>" + c + "</li>").join("") + "</ul>"; }
+    if (extraColumns.length > 0) { headerReport += "<h5>Extra Columns</h5><ul>" + extraColumns.map(c => "<li>" + c + "</li>").join("") + "</ul>"; }
+    
+    if (!hasHeaderErrors && !columnWasAdded && extraColumns.length === 0) headerReport += "<p><b>Success!</b> Header is valid.</p>";
+    else if (!hasHeaderErrors) headerReport += "<p>Header is valid (with notices).</p>";
+    
+    // --- STAGE 2: FOLDERS ---
+    var claimColIndex = headerRow.indexOf(claimColumnName);
+    if (claimColIndex === -1) return headerReport + "<p><b>Skipped:</b> Column '" + claimColumnName + "' not found.</p>";
+    
+    var dataRange = sheet.getDataRange();
+    var values = dataRange.getValues();
+    var folderNamesSet = new Set();
+    var parentFolder = DriveApp.getFolderById(DRIVE_FOLDER_ID);
+    var folders = parentFolder.getFolders();
+    while (folders.hasNext()) folderNamesSet.add(folders.next().getName());
+
+    var totalClaims = 0, foldersFound = 0, rowsUpdated = 0;
+    for (var r = 1; r < values.length; r++) {
+      var claimRef = values[r][claimColIndex];
+      if (claimRef && claimRef.toString().trim() !== "") {
+        totalClaims++;
+        if (folderNamesSet.has(claimRef.toString().trim())) {
+          foldersFound++;
+          var processedValue = values[r][processedColIndex];
+          if (!processedValue || processedValue.toString().trim() === "") {
+            sheet.getRange(r + 1, processedColIndex + 1).setValue("duplicate folder found");
+            rowsUpdated++;
+          }
+        }
+      }
+    }
+
+    fileReport += "<ul><li><b>Checked:</b> " + totalClaims + "</li><li><b>Matches Found:</b> " + foldersFound + "</li><li><b>Updated:</b> " + rowsUpdated + "</li></ul>";
+    return headerReport + fileReport;
+  } catch (e) {
+    return "<h4>An error occurred:</h4><p>" + e.message + "</p>";
+  }
+}
+
+
+// --- *** 4. PROCESSING FUNCTION *** ---
+
+function f_processPendingClaims() {
+  var ui = SpreadsheetApp.getUi();
+  var props = PropertiesService.getScriptProperties();
+  var TEMPLATE_SHEET_ID = props.getProperty('TEMPLATE_SHEET_ID');
+  var DRIVE_FOLDER_ID = props.getProperty('DRIVE_FOLDER_ID');
+
+  if (!TEMPLATE_SHEET_ID || !DRIVE_FOLDER_ID) {
+    ui.alert("Configuration Error", "Please go to 'Claim Manager' > 'Open Settings' and select your folders.", ui.ButtonSet.OK);
+    return;
+  }
+
+  ui.alert("Starting", "This process may take a while. Please wait...", ui.ButtonSet.OK);
+
+  try {
+    var ss = SpreadsheetApp.getActiveSpreadsheet();
+    var sheet = ss.getSheetByName(dataSheetName);
+    if (!sheet) throw new Error("Sheet named '" + dataSheetName + "' not found.");
+    
+    var dataRange = sheet.getDataRange();
+    var values = dataRange.getValues();
+    var sourceHeaders = values[0];
+    
+    var claimColIndex = sourceHeaders.indexOf(claimColumnName);
+    var processedColIndex = sourceHeaders.indexOf(processedColumnName);
+    if (claimColIndex === -1 || processedColIndex === -1) throw new Error("Required columns not found.");
+    
+    var parentFolder = DriveApp.getFolderById(DRIVE_FOLDER_ID);
+    var templateFile = DriveApp.getFileById(TEMPLATE_SHEET_ID);
+    
+    var processedCount = 0;
+    var errorList = [];
+    var processedColumnValues = sheet.getRange(1, processedColIndex + 1, sheet.getLastRow(), 1).getValues();
+
+    var sourceHeaderMap = {};
+    for (var h = 0; h < sourceHeaders.length; h++) { sourceHeaderMap[sourceHeaders[h]] = h; }
+
+    for (var r = 1; r < values.length; r++) {
+      var claimRef = values[r][claimColIndex];
+      var processedValue = values[r][processedColIndex];
+      
+      if (claimRef && claimRef.toString().trim() !== "" && (!processedValue || processedValue.toString().trim() === "")) {
+        var claimName = claimRef.toString().trim();
+        try {
+          var subFolder;
+          var existingFolders = parentFolder.getFoldersByName(claimName);
+          if (existingFolders.hasNext()) subFolder = existingFolders.next();
+          else subFolder = parentFolder.createFolder(claimName);
+          
+          var newFile = templateFile.makeCopy(claimName, subFolder);
+          var newSS = SpreadsheetApp.openById(newFile.getId());
+          var newSheet = newSS.getSheetByName("Make A Claim Raw") || newSS.getSheetByName("Data");
+          if (!newSheet) throw new Error('Data tab not found in template.');
+
+          // CLEAR ROW 2 DOWN (KEEP HEADER)
+          var maxRows = newSheet.getMaxRows();
+          if (maxRows > 1) newSheet.getRange(2, 1, maxRows - 1, newSheet.getMaxColumns()).clearContent();
+
+          // GET TEMPLATE HEADERS FOR MAPPING
+          var templateHeaders = newSheet.getRange(1, 1, 1, newSheet.getLastColumn()).getValues()[0];
+
+          var orderedRow = [];
+          for (var t = 0; t < templateHeaders.length; t++) {
+            var tHeader = templateHeaders[t];
+            if (sourceHeaderMap.hasOwnProperty(tHeader)) {
+              orderedRow.push(values[r][sourceHeaderMap[tHeader]]);
+            } else {
+              orderedRow.push(""); 
+            }
+          }
+
+          newSheet.getRange(2, 1, 1, orderedRow.length).setValues([orderedRow]);
+          
+          processedColumnValues[r][0] = "Processed";
+          processedCount++;
+        } catch (e) {
+          Logger.log("Error row " + (r + 1) + ": " + e.message);
+          errorList.push("Row " + (r + 1) + " (" + claimRef + ")");
+        }
+      }
+    }
+    
+    if (processedCount > 0) sheet.getRange(1, processedColIndex + 1, processedColumnValues.length, 1).setValues(processedColumnValues);
+    
+    var msg = "Successfully processed: " + processedCount + " claims.";
+    if (errorList.length > 0) msg += "\n\nFailed: " + errorList.length + " rows.";
+    ui.alert(msg);
+  } catch (e) {
+    ui.alert("Critical Error: " + e.message);
+  }
+}
